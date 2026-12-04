@@ -1,5 +1,5 @@
 # APE Saint-Agathon — service d'impression
-#   Démarrer : docker compose up -d --build
+#   Démarrer : cp .env.example .env (puis le remplir) ; docker compose up -d --build
 #   Arrêter  : docker compose down
 services:
   ape-print:
@@ -8,12 +8,11 @@ services:
     container_name: ape-print
     restart: unless-stopped
     environment:
-      # ⚠ À CHANGER : 12 caractères minimum, différents l'un de l'autre.
-      # Mieux : les définir dans un fichier .env à côté de ce fichier (ignoré par git).
-      APE_USER_PASSWORD: "${APE_USER_PASSWORD:-change-moi-membre-2026}"
-      APE_ADMIN_PASSWORD: "${APE_ADMIN_PASSWORD:-change-moi-admin-2026}"
+      # Définis dans .env (voir .env.example) : 12 caractères minimum, différents l'un de l'autre.
+      APE_USER_PASSWORD: "${APE_USER_PASSWORD:?APE_USER_PASSWORD doit être défini dans .env}"
+      APE_ADMIN_PASSWORD: "${APE_ADMIN_PASSWORD:?APE_ADMIN_PASSWORD doit être défini dans .env}"
       # Adresse(s) du reverse-proxy nginx, seul autorisé à transmettre l'IP client (X-Forwarded-For).
-      APE_TRUSTED_PROXIES: "172.16.0.0/12"
+      APE_TRUSTED_PROXIES: "${APE_TRUSTED_PROXIES:-172.16.0.0/12}"
       # Optionnel : imprimante préconfigurée au premier démarrage (sinon via la page admin).
       # APE_PRINTER_URI: "ipp://192.168.0.235:631/ipp/print"
       # APE_MAX_FILE_MB: "20"

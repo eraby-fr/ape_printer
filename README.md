@@ -22,33 +22,23 @@ Voir [REQUIREMENTS.md](REQUIREMENTS.md) pour les exigences détaillées.
 
 ## Déploiement
 
-1. Définir **`APE_USER_PASSWORD` et `APE_ADMIN_PASSWORD`** dans `docker-compose.yml`, ou mieux dans un
-   fichier `.env` à côté (ignoré par git, le dépôt étant public)
-   (12 caractères min., différents), ajuster `APE_TRUSTED_PROXIES` à l'adresse de nginx.
-2. `docker compose up -d --build`
-3. Se connecter avec le mot de passe admin → ⚙ → saisir l'adresse IP de l'imprimante →
+1. `git clone git@github.com:eraby-fr/ape_printer.git && cd ape_printer`
+2. `cp .env.example .env`, puis y définir **`APE_USER_PASSWORD` et `APE_ADMIN_PASSWORD`**
+   (12 caractères min., différents ; `openssl rand -base64 18`). Le service refuse de démarrer sans eux.
+   Ajuster `APE_PORT` si 8080 est pris, et `APE_TRUSTED_PROXIES` à l'adresse d'où nginx se connecte.
+3. `docker compose up -d --build`
+4. nginx (root) : installer [`deploy/nginx-ape-print.conf`](deploy/nginx-ape-print.conf)
+   (port d'écoute, certificats et `proxy_pass` à adapter), puis `nginx -t && systemctl reload nginx`.
+5. Se connecter avec le mot de passe admin → ⚙ → saisir l'adresse IP de l'imprimante →
    « Tester la connexion » → « Enregistrer ».
 
 Le scanner est trouvé automatiquement à `https://<IP de l’imprimante>/eSCL` ; « Tester le scanner »
 dans la page admin le confirme (sinon saisir son adresse).
 
-Arrêt : `docker compose down`. La configuration est conservée dans le volume `ape-data` ;
-les fichiers temporaires (PDF déposés, pages numérisées) vont dans `ape-spool`, purgé au démarrage.
-
-### Exemple nginx
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto https;
-    client_max_body_size 210m;      # 10 fichiers × 20 Mo
-    proxy_request_buffering off;
-    add_header Strict-Transport-Security "max-age=31536000" always;
-}
-```
+Mise à jour : [`deploy/update-and-restart.sh`](deploy/update-and-restart.sh) (pull de `main`, reconstruction,
+redémarrage, attente de l'état *healthy*). Arrêt : `docker compose down`. La configuration est conservée
+dans le volume `ape-data` ; les fichiers temporaires (PDF déposés, pages numérisées) vont dans `ape-spool`,
+purgé au démarrage.
 
 L'imprimante doit avoir une adresse IP fixe (réservation DHCP) et IPP activé
 (c'est le cas par défaut sur l'ET-3956).
