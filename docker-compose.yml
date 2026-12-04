@@ -1,0 +1,44 @@
+# APE Saint-Agathon — service d'impression
+#   Démarrer : docker compose up -d --build
+#   Arrêter  : docker compose down
+services:
+  ape-print:
+    build: .
+    image: ape-print:latest
+    container_name: ape-print
+    restart: unless-stopped
+    environment:
+      # ⚠ À CHANGER : 12 caractères minimum, différents l'un de l'autre.
+      # Mieux : les définir dans un fichier .env à côté de ce fichier (ignoré par git).
+      APE_USER_PASSWORD: "${APE_USER_PASSWORD:-change-moi-membre-2026}"
+      APE_ADMIN_PASSWORD: "${APE_ADMIN_PASSWORD:-change-moi-admin-2026}"
+      # Adresse(s) du reverse-proxy nginx, seul autorisé à transmettre l'IP client (X-Forwarded-For).
+      APE_TRUSTED_PROXIES: "172.16.0.0/12"
+      # Optionnel : imprimante préconfigurée au premier démarrage (sinon via la page admin).
+      # APE_PRINTER_URI: "ipp://192.168.0.235:631/ipp/print"
+      # APE_MAX_FILE_MB: "20"
+      TZ: "Europe/Paris"
+    ports:
+      # Exposé uniquement en local : nginx fait le TLS et relaie vers ce port.
+      - "127.0.0.1:${APE_PORT:-8080}:8080"
+    volumes:
+      - ape-data:/data
+      # Fichiers temporaires (PDF déposés, pages numérisées), purgés au démarrage.
+      # Sur disque : un tmpfs serait compté dans mem_limit.
+      - ape-spool:/spool
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m   # MuPDF rend une page A4 à 300 ppp (~35 Mo) pendant les impressions
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
+
+volumes:
+  ape-data:
+  ape-spool:
