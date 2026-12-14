@@ -289,6 +289,8 @@ type jobView struct {
 	Name       string `json:"name"`
 	State      string `json:"state"`
 	Completed  int    `json:"completed"`
+	Sent       int    `json:"sent"`
+	Error      string `json:"error,omitempty"`
 	Total      int    `json:"total"`
 	Time       int64  `json:"time"`
 	Mine       bool   `json:"mine"`
@@ -303,6 +305,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, sess *Sess
 		mine := j.Owner == sess.ID
 		jobs = append(jobs, jobView{
 			ID: j.ID, Name: j.Name, State: j.State, Completed: j.Completed, Total: j.Total,
+			Sent: j.Sent, Error: j.Error,
 			Time: j.Created.Unix(), Mine: mine,
 			Cancelable: !terminal(j.State) && (mine || sess.Role == RoleAdmin),
 		})
@@ -479,11 +482,11 @@ func (s *Server) handlePrint(w http.ResponseWriter, r *http.Request, sess *Sessi
 		j, err := s.printer.PrintPDF(r.Context(), sess.ID, userName(sess), it.up.Name, it.up.path, spec, st.Caps, it.total)
 		if err != nil {
 			s.log.Error("print", "session", sess.ID, "err", err)
-			jsonError(w, http.StatusBadGateway, "L'imprimante a refusé « "+it.up.Name+" ».")
+			jsonError(w, printErrStatus(err), printErrMsg(err, "Impression de « "+it.up.Name+" » impossible."))
 			return
 		}
 		s.uploads.Remove(sess.ID, it.up.ID)
-		s.log.Info("print", "session", sess.ID, "role", sess.Role, "job", j.IPPID, "impressions", it.total,
+		s.log.Info("print", "session", sess.ID, "role", sess.Role, "job", j.ID, "impressions", it.total,
 			"color", req.Color, "sides", req.Sides)
 		jobs = append(jobs, j.ID)
 	}
@@ -594,7 +597,7 @@ func (s *Server) handleTestPage(w http.ResponseWriter, r *http.Request, sess *Se
 	j, err := s.printer.PrintPDF(r.Context(), sess.ID, userName(sess), "Page de test APE", path, sp, st.Caps, 1)
 	if err != nil {
 		s.log.Error("test page", "err", err)
-		jsonError(w, http.StatusBadGateway, "L'imprimante a refusé la page de test.")
+		jsonError(w, printErrStatus(err), printErrMsg(err, "Impression de la page de test impossible."))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"job": j.ID})

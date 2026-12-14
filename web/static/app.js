@@ -21,9 +21,10 @@
   const state = {
     role: null, csrf: null, maxFileMB: 20,
     files: [],          // {id,name,pages,size} | {tmp,name,error}
-    defaults: null, caps: null, printer: null,
+    defaults: null, printer: null,
     opts: { color: "monochrome", sides: "two-sided-long-edge", quality: "4", orientation: "auto" },
     optsTouched: false, timer: null, printing: false,
+    jobStates: {},      // job id -> last state seen, to report errors once
   };
 
   // ---------------- API ----------------
@@ -135,7 +136,6 @@
     let data;
     try { data = await api("GET", "/api/status"); } catch { return; }
     state.printer = data.printer;
-    state.caps = data.printer.caps;
     if (!state.defaults || !state.optsTouched) applyDefaults(data.defaults);
     state.defaults = data.defaults;
     renderPrinter(data.printer);
@@ -179,7 +179,7 @@
       (low.length === 1 ? `${low[0]} presque vide` : `${low.join(", ")} presque vides`) + " — prévenir le bureau de l'APE.";
   }
 
-  const JOB_LABEL = { pending: "En attente", processing: "Impression", stopped: "Bloqué", completed: "Terminé", canceled: "Annulé", aborted: "Erreur", unknown: "—" };
+  const JOB_LABEL = { sending: "Envoi", pending: "En attente", processing: "Impression", stopped: "Bloqué", completed: "Terminé", canceled: "Annulé", aborted: "Erreur", unknown: "—" };
   function renderJobs(jobs) {
     const box = $("jobs");
     if (!jobs.length) { box.replaceChildren(el("p", "empty", "Aucun travail récent.")); return; }
@@ -190,7 +190,12 @@
       const tm = el("span", "tm", new Date(j.time * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }));
       let label = JOB_LABEL[j.state] || j.state;
       if (j.state === "processing" && j.total) label += ` ${Math.min(j.completed, j.total)}/${j.total}`;
-      row.append(nm, tm, el("span", "tag t-" + j.state, label));
+      if (j.state === "sending") label += ` ${j.sent} %`;
+      const tag = el("span", "tag t-" + j.state, label);
+      if (j.error) tag.title = j.error;
+      if (j.mine && j.error && state.jobStates[j.id] && state.jobStates[j.id] !== "aborted") toast(`« ${j.name} » : ${j.error}.`, true);
+      state.jobStates[j.id] = j.state;
+      row.append(nm, tm, tag);
       if (j.cancelable) {
         const x = el("button", "x");
         x.type = "button"; x.title = "Annuler ce travail"; x.setAttribute("aria-label", "Annuler " + j.name);
@@ -296,8 +301,49 @@
   }
   bindSeg($("pr-opts"), null, (name, v) => { state.opts[name] = v; state.optsTouched = true; renderOptions(); });
 
+  // Recto-verso pictograms: the sheet opened out, with the binding edge
+  // highlighted. Which way it opens depends on the page orientation.
+  function sidesPicto(v, landscape) {
+    const w = landscape ? 20 : 14, h = landscape ? 14 : 20;
+    const page = (x, y) => {
+      let s = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.5" class="pg"/>`;
+      const n = landscape ? 3 : 4;
+      for (let i = 0; i < n; i++) {
+        const ly = y + 4 + i * ((h - 7) / (n - 1));
+        s += `<line x1="${x + 3}" x2="${x + w - 3 - (i === n - 1 ? 4 : 0)}" y1="${ly}" y2="${ly}" class="ln"/>`;
+      }
+      return s;
+    };
+    let body;
+    if (v === "one-sided") body = page(22 - w / 2, 20 - h / 2);
+    else if ((v === "two-sided-long-edge") !== landscape) { // pages side by side
+      const y = 20 - h / 2;
+      body = page(22 - w, y) + page(22, y) + `<line x1="22" x2="22" y1="${y - 2}" y2="${y + h + 2}" class="hg"/>`;
+    } else { // pages one above the other
+      const x = 22 - w / 2;
+      body = page(x, 20 - h) + page(x, 20) + `<line x1="${x - 2}" x2="${x + w + 2}" y1="20" y2="20" class="hg"/>`;
+    }
+    return `<svg class="picto" viewBox="0 0 44 44" aria-hidden="true">${body}</svg>`;
+  }
+  function paintSidesPictos(seg, landscape) {
+    seg.classList.add("seg-picto");
+    seg.querySelectorAll("button").forEach((b) => {
+      if (!b.dataset.label) b.dataset.label = b.textContent;
+      b.innerHTML = sidesPicto(b.dataset.v, landscape) + `<span>${b.dataset.label}</span>`;
+    });
+  }
+  document.querySelectorAll('.seg[data-name="csides"], .seg[data-name="defaultSides"]')
+    .forEach((seg) => paintSidesPictos(seg, false));
+
+  // Capabilities of the printer, or null while it has not answered (offline,
+  // unconfigured): the options are then all shown rather than greyed out.
+  function knownCaps() {
+    const p = state.printer;
+    return p && p.caps && !["offline", "unconfigured"].includes(p.level) ? p.caps : null;
+  }
+
   function renderOptions() {
-    const c = state.caps || { color: true, duplex: true, quality: [3, 4, 5], orientation: true, pageRanges: true };
+    const c = knownCaps() || { color: true, duplex: true, quality: [3, 4, 5], orientation: true, pageRanges: true };
     $("pr-opts").querySelectorAll(".seg").forEach((seg) => {
       const name = seg.dataset.name;
       seg.querySelectorAll("button").forEach((b) => {
@@ -309,6 +355,7 @@
       });
       if (name === "color" && !c.color) state.opts.color = "monochrome";
       if (name === "sides" && !c.duplex) state.opts.sides = "one-sided";
+      if (name === "sides") paintSidesPictos(seg, c.orientation && state.opts.orientation === "landscape");
       paintSeg(seg, state.opts[name]);
     });
     $("o-orient").hidden = !c.orientation;
@@ -656,7 +703,7 @@
       e.textContent = "Photocopier";
       if (n) e.append(" ", el("small", null, `· ${n * copies} page${n * copies > 1 ? "s" : ""}`));
     });
-    const pc = (state.printer && state.printer.caps) || {};
+    const pc = knownCaps() || {};
     $("sd-copy").querySelectorAll(".seg").forEach((seg) => {
       const nm = seg.dataset.name;
       seg.querySelectorAll("button").forEach((b) => {

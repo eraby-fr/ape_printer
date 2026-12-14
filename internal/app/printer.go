@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -69,8 +68,12 @@ type Job struct {
 	Owner     string // session ID
 	Total     int    // expected impressions
 	Completed int
-	State     string // pending | processing | stopped | completed | canceled | aborted | unknown
+	State     string // sending | pending | processing | stopped | completed | canceled | aborted | unknown
+	Sent      int    // percentage of the document sent to the printer
+	Error     string // why the job was aborted by the service, if it was
 	Created   time.Time
+
+	cancel context.CancelFunc // stops the send while State is "sending"
 }
 
 func terminal(state string) bool {
@@ -83,8 +86,12 @@ type PrinterManager struct {
 	log       *slog.Logger
 	mutool    string // "" = no PDF rendering available
 	spool     string
-	sheetBack string      // override of pwg-raster-document-sheet-back (APE_SHEET_BACK)
-	noGzip    atomic.Bool // set if the printer rejected a gzip-compressed job
+	sheetBack string        // override of pwg-raster-document-sheet-back (APE_SHEET_BACK)
+	noGzip    atomic.Bool   // set if the printer rejected a gzip-compressed job
+	idle      time.Duration // send inactivity timeout (0 = sendIdleTimeout); tests only
+
+	senderOnce sync.Once
+	sendQ      chan *sendTask
 
 	mu       sync.Mutex
 	client   *ipp.Client
@@ -414,29 +421,6 @@ func (p *PrinterManager) Probe(ctx context.Context, uri string) (*PrinterInfo, e
 // errNotConfigured is returned when printing without a configured printer.
 var errNotConfigured = errors.New("aucune imprimante configurée")
 
-// Submit sends one PDF and records the job.
-func (p *PrinterManager) Submit(ctx context.Context, owner, user, name, format, compression string, total int, attrs []ipp.Attribute, doc io.Reader) (*Job, error) {
-	c := p.getClient()
-	if c == nil {
-		return nil, errNotConfigured
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	id, err := c.PrintJob(ctx, user, name, format, compression, attrs, doc)
-	if err != nil {
-		return nil, err
-	}
-	j := &Job{ID: randomToken()[:16], IPPID: id, Name: name, Owner: owner, Total: total, State: "pending", Created: time.Now()}
-	p.mu.Lock()
-	p.jobs = append(p.jobs, j)
-	if len(p.jobs) > 50 {
-		p.jobs = p.jobs[len(p.jobs)-50:]
-	}
-	p.statusAt = time.Time{} // force refresh
-	p.mu.Unlock()
-	return j, nil
-}
-
 // Jobs returns a copy of the most recent jobs, newest first.
 func (p *PrinterManager) Jobs(n int) []Job {
 	p.mu.Lock()
@@ -456,7 +440,7 @@ func (p *PrinterManager) refreshJobs(ctx context.Context) {
 	p.mu.Lock()
 	var pending []*Job
 	for _, j := range p.jobs {
-		if !terminal(j.State) {
+		if !terminal(j.State) && j.State != "sending" {
 			pending = append(pending, j)
 		}
 	}
@@ -511,6 +495,13 @@ func (p *PrinterManager) Cancel(ctx context.Context, jobID, owner string, admin 
 	if terminal(j.State) {
 		p.mu.Unlock()
 		return errors.New("travail déjà terminé")
+	}
+	if j.State == "sending" {
+		// Closing the connection makes the printer drop what it received.
+		j.State = "canceled"
+		p.mu.Unlock()
+		j.cancel()
+		return nil
 	}
 	ippID := j.IPPID
 	p.mu.Unlock()

@@ -63,7 +63,8 @@ func NormalizeURI(s string) (string, error) {
 type Client struct {
 	uri     string                 // ipp://...
 	httpURL atomic.Pointer[string] // http://... (switched to https:// on HTTP 426)
-	hc      *http.Client
+	hc      *http.Client           // short requests
+	hcDoc   *http.Client           // document uploads: the reply may come long after the last byte
 	reqID   atomic.Uint32
 }
 
@@ -81,7 +82,7 @@ func NewClient(uri string, policy AddressPolicy) (*Client, error) {
 	case "ipps":
 		hu.Scheme = "https"
 	}
-	c := &Client{uri: norm, hc: netguard.NewClient(policy, 60*time.Second)}
+	c := &Client{uri: norm, hc: netguard.NewClient(policy, 60*time.Second), hcDoc: netguard.NewClient(policy, 10*time.Minute)}
 	s := hu.String()
 	c.httpURL.Store(&s)
 	return c, nil
@@ -113,6 +114,13 @@ func (c *Client) Do(ctx context.Context, req *Message, data io.Reader) (*Message
 
 var errUpgradeRequired = errors.New("ipp: TLS upgrade required")
 
+// Sized is document data whose remaining length is known (sent with a
+// Content-Length rather than chunked, which some printers handle poorly).
+type Sized interface {
+	io.Reader
+	Size() int64
+}
+
 func (c *Client) do(ctx context.Context, req *Message, data io.Reader) (*Message, error) {
 	var hdr bytes.Buffer
 	if err := req.Encode(&hdr); err != nil {
@@ -137,8 +145,14 @@ func (c *Client) do(ctx context.Context, req *Message, data io.Reader) (*Message
 		}
 	case *bytes.Reader:
 		hreq.ContentLength = int64(hdr.Len()) + int64(d.Len())
+	case Sized:
+		hreq.ContentLength = int64(hdr.Len()) + d.Size()
 	}
-	resp, err := c.hc.Do(hreq)
+	hc := c.hc
+	if data != nil {
+		hc = c.hcDoc
+	}
+	resp, err := hc.Do(hreq)
 	if err != nil {
 		if errors.Is(err, ErrForbiddenAddress) {
 			return nil, ErrForbiddenAddress

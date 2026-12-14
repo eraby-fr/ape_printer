@@ -22,7 +22,7 @@ func purgeSpool(dir string, log *slog.Logger) {
 		return
 	}
 	for _, e := range entries {
-				if strings.HasPrefix(e.Name(), "ape-") { // uploads, scans, raster and test-page leftovers
+		if strings.HasPrefix(e.Name(), "ape-") { // uploads, scans, raster and test-page leftovers
 			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
 				log.Warn("spool purge", "err", err)
 			}
@@ -201,10 +201,10 @@ func (s *Server) handleScanCopy(w http.ResponseWriter, r *http.Request, sess *Se
 	j, err := s.printer.PrintPDF(r.Context(), sess.ID, userName(sess), "Photocopie ("+itoa(n)+" p.)", path, spec, st.Caps, n*req.Copies)
 	if err != nil {
 		s.log.Error("scan copy print", "err", err)
-		jsonError(w, http.StatusBadGateway, "L'imprimante a refusé la photocopie.")
+		jsonError(w, printErrStatus(err), printErrMsg(err, "Photocopie impossible."))
 		return
 	}
-	s.log.Info("photocopy", "session", sess.ID, "job", j.IPPID, "impressions", n*req.Copies)
+	s.log.Info("photocopy", "session", sess.ID, "job", j.ID, "impressions", n*req.Copies)
 	writeJSON(w, http.StatusOK, map[string]any{"job": j.ID, "pages": n * req.Copies})
 }
 

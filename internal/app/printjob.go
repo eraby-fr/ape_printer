@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/eraby-fr/ape_printer/internal/ipp"
 	"github.com/eraby-fr/ape_printer/internal/raster"
 )
 
@@ -28,9 +27,12 @@ func (p *PrinterManager) CountPages(ctx context.Context, pdf string) (int, error
 	return len(pages), nil
 }
 
-// PrintPDF prints a PDF file: as-is when the printer accepts PDF, otherwise
-// converted to PWG Raster (copies, page selection and back-side rotation
-// applied by the service). total is the number of impressions for the history.
+// PrintPDF prepares a PDF for the printer and queues it: as-is when the printer
+// accepts PDF, otherwise converted to PWG Raster (copies, page selection and
+// back-side rotation applied by the service). It returns once the document is
+// queued, in state "sending": the upload to the printer lasts as long as the
+// printing itself and goes on in the background. pdf may be deleted as soon as
+// PrintPDF returns. total is the number of impressions for the history.
 func (p *PrinterManager) PrintPDF(ctx context.Context, owner, user, name, pdf string, sp PrintSpec, caps Caps, total int) (*Job, error) {
 	switch {
 	case caps.Native:
@@ -38,8 +40,7 @@ func (p *PrinterManager) PrintPDF(ctx context.Context, owner, user, name, pdf st
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
-		return p.Submit(ctx, owner, user, name, "application/pdf", "", total, nativeAttrs(sp, caps), f)
+		return p.queueSend(owner, user, name, "application/pdf", total, nativeAttrs(sp, caps), []sendDoc{{f: f}})
 	case caps.Raster:
 		start := time.Now()
 		info, err := raster.PageInfo(ctx, p.mutool, pdf)
@@ -50,13 +51,14 @@ func (p *PrinterManager) PrintPDF(ctx context.Context, owner, user, name, pdf st
 		if len(pages) == 0 {
 			return nil, errors.New("la sélection ne contient aucune page")
 		}
+		// Spool files are unlinked at once and live on through their descriptors
+		// until the background send closes them.
 		out := filepath.Join(p.spool, "ape-raster-"+randomToken()[:16]+".pwg")
 		f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err != nil {
 			return nil, err
 		}
-		defer os.Remove(out)
-		defer f.Close()
+		os.Remove(out)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		n, err := raster.Convert(cctx, pdf, info, f, raster.Options{
 			Mutool: p.mutool, DPI: 300, Color: sp.Color == "color",
@@ -65,38 +67,28 @@ func (p *PrinterManager) PrintPDF(ctx context.Context, owner, user, name, pdf st
 		})
 		cancel()
 		if err != nil {
+			f.Close()
 			p.log.Error("raster conversion", "err", err)
 			return nil, errors.New("conversion du document impossible")
 		}
-		if _, err := f.Seek(0, 0); err != nil {
+		st, err := f.Stat()
+		if err != nil {
+			f.Close()
 			return nil, err
 		}
-		st, _ := f.Stat()
-		attrs := rasterAttrs(sp, caps)
+		docs := []sendDoc{{f: f}}
 		if caps.Gzip {
 			gz, size, err := p.gzipFile(f)
 			if err == nil {
-				defer os.Remove(gz.Name())
-				defer gz.Close()
+				docs = []sendDoc{{f: gz, compression: "gzip"}, {f: f}}
 				p.log.Info("raster ready", "pages", n, "bytes", st.Size(), "gzip", size, "ms", time.Since(start).Milliseconds())
-				j, err := p.Submit(ctx, owner, user, name, "image/pwg-raster", "gzip", total, attrs, gz)
-				var se ipp.StatusError
-				if !errors.As(err, &se) || se.Code < 0x0400 || se.Code > 0x04FF {
-					return j, err
-				}
-				// Refused by the printer: never compress again, resend uncompressed.
-				p.noGzip.Store(true)
-				p.log.Warn("gzip refused by printer, falling back", "status", se.Code)
-				if _, err := f.Seek(0, 0); err != nil {
-					return nil, err
-				}
 			} else {
 				p.log.Warn("gzip", "err", err)
 			}
 		} else {
 			p.log.Info("raster ready", "pages", n, "bytes", st.Size(), "ms", time.Since(start).Milliseconds())
 		}
-		return p.Submit(ctx, owner, user, name, "image/pwg-raster", "", total, attrs, f)
+		return p.queueSend(owner, user, name, "image/pwg-raster", total, rasterAttrs(sp, caps), docs)
 	default:
 		return nil, errNotPrintable
 	}
@@ -111,9 +103,9 @@ func (p *PrinterManager) gzipFile(src *os.File) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	os.Remove(dst.Name()) // read through the descriptor only
 	fail := func(err error) (*os.File, int64, error) {
 		dst.Close()
-		os.Remove(dst.Name())
 		return nil, 0, err
 	}
 	zw, _ := gzip.NewWriterLevel(dst, gzip.BestSpeed) // CPU-light; raster RLE already removes most redundancy
