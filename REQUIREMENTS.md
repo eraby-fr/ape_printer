@@ -119,7 +119,7 @@ Navigateur ──HTTPS──> nginx (TLS, existant) ──HTTP──> ape-print 
 ## 6. Exigences de sécurité (service exposé publiquement)
 
 ### Authentification et sessions
-- S-1 Mots de passe lus depuis l'environnement ; refus de démarrer s'ils sont absents, identiques, ou de moins de 12 caractères.
+- S-1 Mots de passe lus depuis l'environnement ; refus de démarrer s'ils sont absents, identiques, ou trop courts (8 caractères min. pour APE_USER_PASSWORD, 12 pour APE_ADMIN_PASSWORD).
 - S-2 Comparaison en temps constant (sur empreintes SHA-256).
 - S-3 Jeton de session aléatoire 256 bits (crypto/rand), stocké côté serveur ; cookie `__Host-ape_session` : `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`.
 - S-4 Expiration absolue (12 h) et d'inactivité (2 h) ; invalidation à la déconnexion ; nombre de sessions simultanées borné.

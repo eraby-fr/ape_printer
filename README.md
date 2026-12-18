@@ -24,7 +24,7 @@ Voir [REQUIREMENTS.md](REQUIREMENTS.md) pour les exigences détaillées.
 
 1. `git clone git@github.com:eraby-fr/ape_printer.git && cd ape_printer`
 2. `cp .env.example .env`, puis y définir **`APE_USER_PASSWORD` et `APE_ADMIN_PASSWORD`**
-   (12 caractères min., différents ; `openssl rand -base64 18`). Le service refuse de démarrer sans eux.
+   (8 caractères min. pour le premier, 12 pour l'admin, différents ; `openssl rand -base64 18`). Le service refuse de démarrer sans eux.
    Ajuster `APE_PORT` si 8080 est pris, et `APE_TRUSTED_PROXIES` à l'adresse d'où nginx se connecte.
 3. `docker compose up -d --build`
 4. nginx (root) : installer [`deploy/nginx-ape-print.conf`](deploy/nginx-ape-print.conf)

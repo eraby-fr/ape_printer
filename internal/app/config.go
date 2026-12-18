@@ -68,8 +68,11 @@ func LoadEnv() (*Env, error) {
 		SessionIdle:    2 * time.Hour,
 		MaxFileBytes:   20 << 20,
 	}
-	if len([]rune(e.UserPassword)) < 12 || len([]rune(e.AdminPassword)) < 12 {
-		return nil, errors.New("APE_USER_PASSWORD et APE_ADMIN_PASSWORD doivent faire au moins 12 caractères")
+	if len([]rune(e.UserPassword)) < 8 {
+		return nil, errors.New("APE_USER_PASSWORD doit faire au moins 8 caractères")
+	}
+	if len([]rune(e.AdminPassword)) < 12 {
+		return nil, errors.New("APE_ADMIN_PASSWORD doit faire au moins 12 caractères")
 	}
 	switch os.Getenv("APE_SCAN_BACK_ROTATE") {
 	case "", "180":
