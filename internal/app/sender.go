@@ -20,6 +20,12 @@ const (
 	sendIdleTimeout = 2 * time.Minute // printer reading nothing for that long: give up
 	sendMaxDuration = 2 * time.Hour   // absolute bound of one send
 	sendQueueSize   = 16
+
+	// The printer takes one job at a time: while it prints, it refuses the
+	// next one (server-error-busy). The job then waits, retried every
+	// busyRetry, until the printer is free or busyMaxWait has passed.
+	busyRetry   = 5 * time.Second
+	busyMaxWait = 2 * time.Hour
 )
 
 // sendDoc is one encoding of the document to send.
@@ -47,7 +53,7 @@ func (t *sendTask) close() {
 // errSendQueueFull is returned when too many documents wait to be sent.
 var errSendQueueFull = errors.New("trop de documents en attente d'envoi, réessayez dans quelques minutes")
 
-// queueSend records a job in state "sending" and queues its document. It takes
+// queueSend records a job in state "queued" and queues its document. It takes
 // ownership of the files of docs (closed once sent). The files may already be
 // unlinked: they are read through their descriptors.
 func (p *PrinterManager) queueSend(owner, user, name, format string, total int, attrs []ipp.Attribute, docs []sendDoc) (*Job, error) {
@@ -57,7 +63,7 @@ func (p *PrinterManager) queueSend(owner, user, name, format string, total int, 
 	}
 	p.startSender()
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Job{ID: randomToken()[:16], Name: name, Owner: owner, Total: total, State: "sending", Created: time.Now(), cancel: cancel}
+	j := &Job{ID: randomToken()[:16], Name: name, Owner: owner, Total: total, State: "queued", Created: time.Now(), cancel: cancel}
 	t := &sendTask{job: j, ctx: ctx, user: user, format: format, attrs: attrs, docs: docs}
 	select {
 	case p.sendQ <- t:
@@ -115,11 +121,38 @@ func (p *PrinterManager) send(t *sendTask) {
 		return
 	}
 	start := time.Now()
-	for i, d := range t.docs {
+	retry := p.busyRetry
+	if retry <= 0 {
+		retry = busyRetry
+	}
+	waited := false
+	for i := 0; i < len(t.docs); i++ {
+		d := t.docs[i]
 		if d.compression == "gzip" && p.noGzip.Load() && i < len(t.docs)-1 {
 			continue
 		}
+		if !p.setState(j, "sending") {
+			return // canceled
+		}
 		id, err := p.sendDoc(t, c, d)
+		if busy(err) && time.Since(start) < busyMaxWait {
+			// Another job is printing: wait for the printer, then resend.
+			if !p.setState(j, "queued") {
+				return
+			}
+			p.setSent(j, 0)
+			if !waited {
+				waited = true
+				p.log.Info("printer busy, job waiting", "job", j.ID)
+			}
+			select {
+			case <-t.ctx.Done():
+				return
+			case <-time.After(retry):
+			}
+			i--
+			continue
+		}
 		if err == nil {
 			p.mu.Lock()
 			j.IPPID, j.Sent = id, 100
@@ -134,7 +167,7 @@ func (p *PrinterManager) send(t *sendTask) {
 				c.CancelJob(cctx, t.user, id)
 				cancel()
 			}
-			p.log.Info("print sent", "job", j.ID, "ipp", id, "compression", d.compression, "ms", time.Since(start).Milliseconds())
+			p.log.Info("print sent", "job", j.ID, "waited", waited, "ipp", id, "compression", d.compression, "ms", time.Since(start).Milliseconds())
 			return
 		}
 		var se ipp.StatusError
@@ -155,6 +188,27 @@ func (p *PrinterManager) send(t *sendTask) {
 		}
 		return
 	}
+}
+
+// busy reports whether the printer refused a job because it is printing another.
+func busy(err error) bool {
+	var se ipp.StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.Code == ipp.StatusServerBusy || se.Code == ipp.StatusServerTemporaryError || se.Code == ipp.StatusServerServiceUnavailable
+}
+
+// setState moves a job still in flight to state; it returns false if the job
+// was canceled meanwhile.
+func (p *PrinterManager) setState(j *Job, state string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if j.State == "canceled" {
+		return false
+	}
+	j.State = state
+	return true
 }
 
 func (p *PrinterManager) setSent(j *Job, pct int) {

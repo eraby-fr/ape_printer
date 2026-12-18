@@ -91,3 +91,18 @@ func TestSanitizeName(t *testing.T) {
 		}
 	}
 }
+
+// "Éco" on a raster printer without draft mode (ET-3956: 4 and 5 only) is
+// printed in normal quality, lightened by the service.
+func TestValidateEcoRaster(t *testing.T) {
+	set := Settings{MaxCopies: 5}
+	pr := PrintRequest{Files: []string{"a"}, Copies: 1, Color: "monochrome", Sides: "one-sided", Quality: 3, Orientation: "auto"}
+	sp, err := pr.validate(set, Caps{Raster: true, EcoRaster: true, Quality: []int{4, 5}})
+	if err != nil || !sp.Eco || sp.Quality != 4 {
+		t.Fatalf("spec = %+v, err = %v", sp, err)
+	}
+	sp, _ = pr.validate(set, Caps{Raster: true, Quality: []int{3, 4, 5}})
+	if sp.Eco || sp.Quality != 3 {
+		t.Fatalf("printer with draft: spec = %+v", sp)
+	}
+}

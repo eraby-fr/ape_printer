@@ -30,7 +30,8 @@ type Caps struct {
 	Gzip        bool   `json:"gzip"`      // printer accepts gzip-compressed documents
 	Duplex      bool   `json:"duplex"`
 	Color       bool   `json:"color"`
-	Quality     []int  `json:"quality"`
+	Quality     []int  `json:"quality"`   // print-quality values the printer accepts
+	EcoRaster   bool   `json:"ecoRaster"` // "Éco" (3) emulated by lightening the raster
 	Orientation bool   `json:"orientation"`
 	PageRanges  bool   `json:"pageRanges"`
 }
@@ -68,12 +69,12 @@ type Job struct {
 	Owner     string // session ID
 	Total     int    // expected impressions
 	Completed int
-	State     string // sending | pending | processing | stopped | completed | canceled | aborted | unknown
+	State     string // queued | sending | pending | processing | stopped | completed | canceled | aborted | unknown
 	Sent      int    // percentage of the document sent to the printer
 	Error     string // why the job was aborted by the service, if it was
 	Created   time.Time
 
-	cancel context.CancelFunc // stops the send while State is "sending"
+	cancel context.CancelFunc // stops the send while the job is queued or sending
 }
 
 func terminal(state string) bool {
@@ -89,6 +90,7 @@ type PrinterManager struct {
 	sheetBack string        // override of pwg-raster-document-sheet-back (APE_SHEET_BACK)
 	noGzip    atomic.Bool   // set if the printer rejected a gzip-compressed job
 	idle      time.Duration // send inactivity timeout (0 = sendIdleTimeout); tests only
+	busyRetry time.Duration // delay between sends to a busy printer (0 = busyRetry); tests only
 
 	senderOnce sync.Once
 	sendQ      chan *sendTask
@@ -305,6 +307,9 @@ func (p *PrinterManager) capsOf(a map[string]ipp.Attribute) Caps {
 		// pages are rotated automatically.
 		c.Raster, c.PageRanges, c.Orientation = true, true, false
 		c.SheetBack = a["pwg-raster-document-sheet-back"].String()
+		// No draft mode (the ET-3956 offers only 4 and 5): the service saves ink
+		// itself by printing lighter.
+		c.EcoRaster = !has(intsToStrings(c.Quality), "3")
 		if p.sheetBack != "" {
 			c.SheetBack = p.sheetBack
 		}
@@ -440,7 +445,7 @@ func (p *PrinterManager) refreshJobs(ctx context.Context) {
 	p.mu.Lock()
 	var pending []*Job
 	for _, j := range p.jobs {
-		if !terminal(j.State) && j.State != "sending" {
+		if !terminal(j.State) && !inFlight(j.State) {
 			pending = append(pending, j)
 		}
 	}
@@ -475,6 +480,32 @@ func (p *PrinterManager) refreshJobs(ctx context.Context) {
 	}
 }
 
+// inFlight reports whether a job is still in the service: waiting for the
+// printer or being sent to it.
+func inFlight(state string) bool { return state == "queued" || state == "sending" }
+
+// finished reports whether a job is over and may be removed from the history.
+func finished(state string) bool { return terminal(state) || state == "unknown" }
+
+// RemoveJobs drops finished jobs from the history: the job id, or all of them
+// when id is "". It returns how many were removed.
+func (p *PrinterManager) RemoveJobs(id string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	kept := p.jobs[:0]
+	n := 0
+	for _, j := range p.jobs {
+		if finished(j.State) && (id == "" || j.ID == id) {
+			n++
+			continue
+		}
+		kept = append(kept, j)
+	}
+	clear(p.jobs[len(kept):])
+	p.jobs = kept
+	return n
+}
+
 // Cancel cancels a job. Non-admins may only cancel their own jobs.
 func (p *PrinterManager) Cancel(ctx context.Context, jobID, owner string, admin bool, user string) error {
 	c := p.getClient()
@@ -496,7 +527,7 @@ func (p *PrinterManager) Cancel(ctx context.Context, jobID, owner string, admin 
 		p.mu.Unlock()
 		return errors.New("travail déjà terminé")
 	}
-	if j.State == "sending" {
+	if inFlight(j.State) {
 		// Closing the connection makes the printer drop what it received.
 		j.State = "canceled"
 		p.mu.Unlock()

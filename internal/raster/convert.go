@@ -33,7 +33,20 @@ type Options struct {
 	Copies    int
 	Pages     []int // 1-based pages to print, in order
 	Quality   int   // 3 | 4 | 5
+	Eco       bool  // lighten every page to save ink
 }
+
+// ecoDensity is the share of ink kept in Éco: every shade is lightened
+// towards white (black prints as a dark grey, text stays readable).
+const ecoDensity = 0.6
+
+// ecoLUT maps a pixel value (0 = full ink, 255 = white) to its lighter shade.
+var ecoLUT = func() (t [256]byte) {
+	for v := range t {
+		t[v] = byte(255 - math.Round(float64(255-v)*ecoDensity))
+	}
+	return t
+}()
 
 var (
 	rePage = regexp.MustCompile(`<page pagenum="(\d+)">([\s\S]*?)</page>`)
@@ -209,7 +222,7 @@ func renderPage(ctx context.Context, w *bufio.Writer, pdf string, num, rot, boxW
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("mutool: %w", err)
 	}
-	werr := writePNMPage(w, bufio.NewReaderSize(stdout, 256<<10), hdr, bpp)
+	werr := writePNMPage(w, bufio.NewReaderSize(stdout, 256<<10), hdr, bpp, o.Eco)
 	io.Copy(io.Discard, stdout)
 	if err := cmd.Wait(); err != nil && werr == nil {
 		werr = fmt.Errorf("rendu de la page %d impossible", num)
@@ -218,7 +231,7 @@ func renderPage(ctx context.Context, w *bufio.Writer, pdf string, num, rot, boxW
 }
 
 // writePNMPage reads a binary PGM/PPM image and writes it centred on the canvas.
-func writePNMPage(w *bufio.Writer, r *bufio.Reader, hdr pageHeader, bpp int) error {
+func writePNMPage(w *bufio.Writer, r *bufio.Reader, hdr pageHeader, bpp int, eco bool) error {
 	iw, ih, err := readPNMHeader(r, bpp)
 	if err != nil {
 		return err
@@ -242,6 +255,11 @@ func writePNMPage(w *bufio.Writer, r *bufio.Reader, hdr pageHeader, bpp int) err
 		if sy >= 0 && sy < ih {
 			if _, err := io.ReadFull(r, src); err != nil {
 				return errors.New("rendu incomplet")
+			}
+			if eco {
+				for i, v := range src {
+					src[i] = ecoLUT[v]
+				}
 			}
 			// copy src into line at offX, cropping if wider than the canvas
 			sx0, dx0 := 0, offX

@@ -179,9 +179,10 @@
       (low.length === 1 ? `${low[0]} presque vide` : `${low.join(", ")} presque vides`) + " — prévenir le bureau de l'APE.";
   }
 
-  const JOB_LABEL = { sending: "Envoi", pending: "En attente", processing: "Impression", stopped: "Bloqué", completed: "Terminé", canceled: "Annulé", aborted: "Erreur", unknown: "—" };
+  const JOB_LABEL = { queued: "En file", sending: "Envoi", pending: "En attente", processing: "Impression", stopped: "Bloqué", completed: "Terminé", canceled: "Annulé", aborted: "Erreur", unknown: "—" };
   function renderJobs(jobs) {
     const box = $("jobs");
+    $("jobs-clear").hidden = !jobs.some((j) => j.removable);
     if (!jobs.length) { box.replaceChildren(el("p", "empty", "Aucun travail récent.")); return; }
     box.replaceChildren(...jobs.map((j) => {
       const row = el("div", "row");
@@ -206,10 +207,23 @@
           catch (err) { toast(err.message, true); }
         });
         row.appendChild(x);
+      } else if (j.removable) {
+        const x = el("button", "x");
+        x.type = "button"; x.title = "Retirer de la liste"; x.setAttribute("aria-label", "Retirer " + j.name + " de la liste");
+        x.appendChild(icon("x"));
+        x.addEventListener("click", async () => {
+          try { await api("DELETE", `/api/jobs/${encodeURIComponent(j.id)}`); refresh(); }
+          catch (err) { toast(err.message, true); }
+        });
+        row.appendChild(x);
       }
       return row;
     }));
   }
+  $("jobs-clear").addEventListener("click", async () => {
+    try { await api("DELETE", "/api/jobs"); refresh(); }
+    catch (err) { toast(err.message, true); }
+  });
 
   // ---------------- fichiers ----------------
   async function loadFiles() {
@@ -350,7 +364,7 @@
         let ok = true;
         if (name === "color" && b.dataset.v === "color") ok = c.color;
         if (name === "sides" && b.dataset.v !== "one-sided") ok = c.duplex;
-        if (name === "quality") ok = !c.quality.length || c.quality.includes(+b.dataset.v);
+        if (name === "quality") ok = !c.quality.length || c.quality.includes(+b.dataset.v) || (+b.dataset.v === 3 && c.ecoRaster);
         b.disabled = !ok;
       });
       if (name === "color" && !c.color) state.opts.color = "monochrome";

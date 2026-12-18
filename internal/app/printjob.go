@@ -63,7 +63,7 @@ func (p *PrinterManager) PrintPDF(ctx context.Context, owner, user, name, pdf st
 		n, err := raster.Convert(cctx, pdf, info, f, raster.Options{
 			Mutool: p.mutool, DPI: 300, Color: sp.Color == "color",
 			Duplex: sp.Sides != "one-sided", Tumble: sp.Sides == "two-sided-short-edge",
-			SheetBack: caps.SheetBack, Copies: sp.Copies, Pages: pages, Quality: sp.Quality,
+			SheetBack: caps.SheetBack, Copies: sp.Copies, Pages: pages, Quality: sp.Quality, Eco: sp.Eco,
 		})
 		cancel()
 		if err != nil {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,10 +107,10 @@ func TestSendSlowPrinterCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j.State != "sending" {
-		t.Fatalf("state = %s, want sending", j.State)
+	if j.State != "queued" {
+		t.Fatalf("state = %s, want queued", j.State)
 	}
-	done := waitJob(t, p, j.ID, 30*time.Second, func(j Job) bool { return j.State != "sending" })
+	done := waitJob(t, p, j.ID, 30*time.Second, func(j Job) bool { return !inFlight(j.State) })
 	if done.State != "pending" || done.IPPID != 7 || done.Sent != 100 {
 		t.Fatalf("job = %+v", done)
 	}
@@ -135,7 +136,7 @@ func TestSendStalledPrinterAborts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := waitJob(t, p, j.ID, 20*time.Second, func(j Job) bool { return j.State != "sending" })
+	failed := waitJob(t, p, j.ID, 20*time.Second, func(j Job) bool { return !inFlight(j.State) })
 	if failed.State != "aborted" || failed.Error == "" {
 		t.Fatalf("job = %+v", failed)
 	}
@@ -169,6 +170,74 @@ func TestSendCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("upload not stopped")
 	}
+	if got := waitJob(t, p, j.ID, time.Second, func(Job) bool { return true }); got.State != "canceled" {
+		t.Fatalf("state = %s", got.State)
+	}
+}
+
+// A printer busy printing another job refuses the next one: the job waits in
+// state "queued" and is resent once the printer is free.
+func TestSendWaitsForBusyPrinter(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		br := bufio.NewReader(r.Body)
+		req, err := ipp.Decode(br)
+		if err != nil || req.Code != ipp.OpPrintJob {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		code, id := ipp.StatusOK, int32(7)
+		if calls.Add(1) <= 3 {
+			code = ipp.StatusServerBusy // refused at once, as the ET-3956 does
+		} else {
+			io.Copy(io.Discard, br)
+		}
+		resp := &ipp.Message{Major: 2, Code: code, RequestID: req.RequestID}
+		resp.Add(ipp.TagOperation, ipp.Attribute{Name: "attributes-charset", Tag: ipp.TagCharset, Values: []any{"utf-8"}})
+		if code == ipp.StatusOK {
+			resp.Add(ipp.TagJob, ipp.Attribute{Name: "job-id", Tag: ipp.TagInteger, Values: []any{id}})
+		}
+		w.Header().Set("Content-Type", "application/ipp")
+		resp.Encode(w)
+	}))
+	t.Cleanup(srv.Close)
+	p := newTestManager(t, srv, time.Minute)
+	p.busyRetry = 50 * time.Millisecond
+	j, err := p.queueSend("o", "u", "doc", "image/pwg-raster", 1, nil, []sendDoc{{f: testDoc(t, 1<<20)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, p, j.ID, 5*time.Second, func(j Job) bool { return j.State == "queued" && calls.Load() >= 2 })
+	done := waitJob(t, p, j.ID, 5*time.Second, func(j Job) bool { return !inFlight(j.State) })
+	if done.State != "pending" || done.IPPID != 7 || calls.Load() != 4 {
+		t.Fatalf("job = %+v after %d calls", done, calls.Load())
+	}
+}
+
+// A job waiting for a busy printer can be canceled.
+func TestSendCancelWhileBusy(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := ipp.Decode(bufio.NewReader(r.Body))
+		if err != nil {
+			return
+		}
+		resp := &ipp.Message{Major: 2, Code: ipp.StatusServerBusy, RequestID: req.RequestID}
+		resp.Add(ipp.TagOperation, ipp.Attribute{Name: "attributes-charset", Tag: ipp.TagCharset, Values: []any{"utf-8"}})
+		w.Header().Set("Content-Type", "application/ipp")
+		resp.Encode(w)
+	}))
+	t.Cleanup(srv.Close)
+	p := newTestManager(t, srv, time.Minute)
+	p.busyRetry = 50 * time.Millisecond
+	j, err := p.queueSend("o", "u", "doc", "image/pwg-raster", 1, nil, []sendDoc{{f: testDoc(t, 1<<10)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := p.Cancel(t.Context(), j.ID, "o", false, "u"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
 	if got := waitJob(t, p, j.ID, time.Second, func(Job) bool { return true }); got.State != "canceled" {
 		t.Fatalf("state = %s", got.State)
 	}

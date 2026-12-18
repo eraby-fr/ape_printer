@@ -109,6 +109,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/files/{id}", s.authed(RoleUser, s.handleDeleteFile))
 	mux.HandleFunc("POST /api/print", s.authed(RoleUser, s.handlePrint))
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.authed(RoleUser, s.handleCancel))
+	mux.HandleFunc("DELETE /api/jobs/{id}", s.authed(RoleUser, s.handleRemoveJobs))
+	mux.HandleFunc("DELETE /api/jobs", s.authed(RoleUser, s.handleRemoveJobs))
 	mux.HandleFunc("GET /api/admin/config", s.authed(RoleAdmin, s.handleGetConfig))
 	mux.HandleFunc("PUT /api/admin/config", s.authed(RoleAdmin, s.handlePutConfig))
 	mux.HandleFunc("POST /api/admin/probe", s.authed(RoleAdmin, s.handleProbe))
@@ -295,6 +297,7 @@ type jobView struct {
 	Time       int64  `json:"time"`
 	Mine       bool   `json:"mine"`
 	Cancelable bool   `json:"cancelable"`
+	Removable  bool   `json:"removable"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, sess *Session, _ string) {
@@ -307,7 +310,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, sess *Sess
 			ID: j.ID, Name: j.Name, State: j.State, Completed: j.Completed, Total: j.Total,
 			Sent: j.Sent, Error: j.Error,
 			Time: j.Created.Unix(), Mine: mine,
-			Cancelable: !terminal(j.State) && (mine || sess.Role == RoleAdmin),
+			Cancelable: !finished(j.State) && (mine || sess.Role == RoleAdmin),
+			Removable:  finished(j.State),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -501,6 +505,20 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request, sess *Sess
 	}
 	s.log.Info("cancel", "session", sess.ID, "job", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleRemoveJobs removes finished jobs from the shared history: one job
+// (DELETE /api/jobs/{id}) or all of them (DELETE /api/jobs). Jobs still being
+// sent or printed are kept.
+func (s *Server) handleRemoveJobs(w http.ResponseWriter, r *http.Request, sess *Session, _ string) {
+	id := r.PathValue("id")
+	n := s.printer.RemoveJobs(id)
+	if id != "" && n == 0 {
+		jsonError(w, http.StatusBadRequest, "Ce travail n'est pas terminé.")
+		return
+	}
+	s.log.Info("jobs removed", "session", sess.ID, "job", id, "count", n)
+	writeJSON(w, http.StatusOK, map[string]int{"removed": n})
 }
 
 // ---------- admin ----------

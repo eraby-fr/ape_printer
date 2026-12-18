@@ -31,6 +31,9 @@ const (
 	StatusClientAttributesNotSupported     uint16 = 0x040B
 	StatusServerInternalError              uint16 = 0x0500
 	StatusServerOperationNotSupported      uint16 = 0x0501
+	StatusServerServiceUnavailable         uint16 = 0x0502
+	StatusServerTemporaryError             uint16 = 0x0505
+	StatusServerBusy                       uint16 = 0x0507
 )
 
 // Delimiter (group) tags.

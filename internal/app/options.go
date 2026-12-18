@@ -89,6 +89,7 @@ type PrintSpec struct {
 	Quality     int
 	Orientation string // auto | portrait | landscape
 	Ranges      []ipp.Range
+	Eco         bool // ink saving done by the service (raster printers without draft)
 }
 
 // validate checks the request against settings and capabilities.
@@ -129,10 +130,11 @@ func (pr *PrintRequest) validate(set Settings, caps Caps) (PrintSpec, error) {
 		return sp, errors.New("l'imprimante ne gère pas la sélection de pages")
 	}
 	q := pr.Quality
+	eco := q == 3 && caps.EcoRaster
 	if len(caps.Quality) > 0 && !has(intsToStrings(caps.Quality), strconv.Itoa(q)) {
 		q = caps.Quality[0] // e.g. "Éco" on a printer without draft: lowest available
 	}
-	return PrintSpec{Copies: pr.Copies, Color: pr.Color, Sides: pr.Sides, Quality: q, Orientation: pr.Orientation, Ranges: ranges}, nil
+	return PrintSpec{Copies: pr.Copies, Color: pr.Color, Sides: pr.Sides, Quality: q, Orientation: pr.Orientation, Ranges: ranges, Eco: eco}, nil
 }
 
 // nativeAttrs builds the IPP job attributes for a printer that accepts PDF.

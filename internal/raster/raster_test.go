@@ -234,3 +234,14 @@ func itoa(i int) string {
 	}
 	return itoa(i/10) + string(rune('0'+i%10))
 }
+
+func TestEcoLUT(t *testing.T) {
+	if ecoLUT[255] != 255 || ecoLUT[0] != 102 {
+		t.Fatalf("white→%d black→%d", ecoLUT[255], ecoLUT[0])
+	}
+	for v := 1; v < 256; v++ {
+		if ecoLUT[v] < ecoLUT[v-1] || ecoLUT[v] < byte(v) {
+			t.Fatalf("lut not monotonic/lighter at %d", v)
+		}
+	}
+}
